@@ -35,7 +35,7 @@ services:
       SUBSCRIPTIONS_ENABLED: ${SUBSCRIPTIONS_ENABLED:-true}
       TRIAL_DAYS: ${TRIAL_DAYS:-14}
       GRACE_DAYS: ${GRACE_DAYS:-7}
-      # Sign-ups and sign-ins from one address are limited; raise it for a shared demo or a seeding run.
+      # Sign-ups and sign-ins from one address are limited; raise it when many people share one address.
       ROYAL_LOGIN_MAX_FAILURES_PER_IP: ${LOGIN_MAX_FAILURES_PER_IP:-30}
       FORWARD_HEADERS_STRATEGY: ${FORWARD_HEADERS_STRATEGY:-none}
       PAYMENTS_LIVE_MODE: ${PAYMENTS_LIVE_MODE:-false}
