@@ -1,0 +1,1106 @@
+openapi: 3.0.3
+info:
+  title: Royal API
+  version: 0.3.0
+  description: |
+    Royal hotel management, multi-tenant. Generated from the controllers' annotations; request and
+    response bodies are summarised in 08-data-dictionary.md. Edit freely: keep it in step with the code.
+
+    Every call except those marked `public` needs `Authorization: Bearer <token>`. The company is the
+    signed-in user's company. A SUPER_ADMIN may send `X-Organization-Id` to act inside another company.
+    Errors are `{code, message}`; the codes the dashboard translates are listed in 08-data-dictionary.md.
+servers:
+  - url: http://localhost:8086
+components:
+  securitySchemes:
+    bearer: { type: http, scheme: bearer }
+  parameters:
+    OrganizationId:
+      name: X-Organization-Id
+      in: header
+      required: false
+      description: SUPER_ADMIN only. Acts inside this company (support). Anyone else gets 403.
+      schema: { type: integer, format: int64 }
+  schemas:
+    Error:
+      type: object
+      properties: { code: { type: string }, message: { type: string } }
+    LoginRequest:
+      type: object
+      required: [username, password]
+      properties:
+        companyCode: { type: string, description: "Optional when the server has one company; required otherwise" }
+        username: { type: string }
+        password: { type: string }
+    Profile:
+      type: object
+      properties:
+        id: { type: integer }
+        username: { type: string }
+        fullName: { type: string, description: "Old single name; prefer fullNameEn / fullNameAr" }
+        fullNameEn: { type: string, nullable: true }
+        fullNameAr: { type: string, nullable: true }
+        role: { type: string, enum: [SUPER_ADMIN, ADMIN, RECEPTIONIST, EMPLOYEE, VIEWER, GUEST] }
+        permissions: { type: array, items: { type: string } }
+        organizationId: { type: integer }
+        companyCode: { type: string }
+        companyName: { type: string, description: "English name" }
+        companyNameAr: { type: string, nullable: true }
+        logoUrl: { type: string, nullable: true, description: "Relative, /api/media/{companyId}/{file}" }
+        accentColor: { type: string, nullable: true, example: "#14B8A6" }
+        themeKey: { type: string, nullable: true, description: "classic (null), ocean, sand, rose, midnight, forest" }
+        navLayout: { type: string, nullable: true, enum: [sidebar, top, rail] }
+        ownerCompany: { type: boolean }
+    Branding:
+      type: object
+      description: "Body of PUT /api/settings/branding. All three are replaced together; null clears one."
+      properties:
+        accentColor: { type: string, nullable: true, pattern: "^#[0-9A-Fa-f]{6}$" }
+        themeKey: { type: string, nullable: true, description: "classic, ocean, sand, rose, midnight, forest (optional -light / -dark); else 400 INVALID_THEME" }
+        navLayout: { type: string, nullable: true, enum: [sidebar, top, rail], description: "else 400 INVALID_NAV_LAYOUT" }
+    RegisterCompany:
+      type: object
+      required: [nameEn, adminUsername, adminPassword]
+      properties:
+        companyCode: { type: string, description: "3-40 chars a-z 0-9 -; made from the name when empty" }
+        nameEn: { type: string }
+        nameAr: { type: string }
+        currency: { type: string, example: SAR }
+        timeZone: { type: string, example: Asia/Riyadh }
+        adminUsername: { type: string }
+        adminFullName: { type: string }
+        adminPassword: { type: string }
+    SubscriptionSummary:
+      type: object
+      properties:
+        state: { type: string, enum: [EXEMPT, TRIAL, ACTIVE, GRACE, RESTRICTED, SUSPENDED] }
+        endsOn: { type: string, format: date, nullable: true }
+        graceEndsOn: { type: string, format: date, nullable: true }
+        daysLeft: { type: integer, nullable: true }
+        cancelled: { type: boolean }
+        planId: { type: integer, nullable: true }
+        planName: { type: string, nullable: true }
+        billing: { type: string, enum: [MONTHLY, ANNUAL], nullable: true }
+        roomLimit: { type: integer, nullable: true, description: "null = unlimited" }
+        staffLimit: { type: integer, nullable: true }
+        rooms: { type: integer }
+        staff: { type: integer }
+    Plan:
+      type: object
+      properties:
+        id: { type: integer }
+        code: { type: string }
+        nameEn: { type: string }
+        nameAr: { type: string }
+        monthlyPriceMinor: { type: integer, nullable: true }
+        annualPriceMinor: { type: integer, nullable: true }
+        currency: { type: string }
+        roomLimit: { type: integer, nullable: true }
+        staffLimit: { type: integer, nullable: true }
+        offered: { type: boolean }
+security:
+  - bearer: []
+paths:
+  /api/auth/login:
+    post:
+      tags: [auth]
+      summary: "POST /api/auth/login"
+      description: "Access: public."
+      security: []
+      responses:
+        '200': { description: OK }
+        '401': { description: Not signed in, content: { application/json: { schema: { $ref: '#/components/schemas/Error' } } } }
+        '403': { description: Not allowed, or company suspended, content: { application/json: { schema: { $ref: '#/components/schemas/Error' } } } }
+  /api/auth/me:
+    get:
+      tags: [auth]
+      summary: "GET /api/auth/me"
+      description: "Access: signed-in."
+      parameters:
+        - $ref: '#/components/parameters/OrganizationId'
+      responses:
+        '200': { description: OK }
+        '401': { description: Not signed in, content: { application/json: { schema: { $ref: '#/components/schemas/Error' } } } }
+        '403': { description: Not allowed, or company suspended, content: { application/json: { schema: { $ref: '#/components/schemas/Error' } } } }
+  /api/auth/logout:
+    post:
+      tags: [auth]
+      summary: "POST /api/auth/logout"
+      description: "Access: signed-in."
+      parameters:
+        - $ref: '#/components/parameters/OrganizationId'
+      responses:
+        '200': { description: OK }
+        '401': { description: Not signed in, content: { application/json: { schema: { $ref: '#/components/schemas/Error' } } } }
+        '403': { description: Not allowed, or company suspended, content: { application/json: { schema: { $ref: '#/components/schemas/Error' } } } }
+  /api/auth/password:
+    post:
+      tags: [auth]
+      summary: "POST /api/auth/password"
+      description: "Access: signed-in."
+      parameters:
+        - $ref: '#/components/parameters/OrganizationId'
+      responses:
+        '200': { description: OK }
+        '401': { description: Not signed in, content: { application/json: { schema: { $ref: '#/components/schemas/Error' } } } }
+        '403': { description: Not allowed, or company suspended, content: { application/json: { schema: { $ref: '#/components/schemas/Error' } } } }
+  /api/auth/sign-up:
+    post:
+      tags: [auth]
+      summary: "POST /api/auth/sign-up"
+      description: "Access: public."
+      security: []
+      responses:
+        '200': { description: OK }
+        '401': { description: Not signed in, content: { application/json: { schema: { $ref: '#/components/schemas/Error' } } } }
+        '403': { description: Not allowed, or company suspended, content: { application/json: { schema: { $ref: '#/components/schemas/Error' } } } }
+  /api/in-house:
+    get:
+      tags: [charge]
+      summary: "GET /api/in-house"
+      description: "Access: ADD_CHARGES."
+      parameters:
+        - $ref: '#/components/parameters/OrganizationId'
+      responses:
+        '200': { description: OK }
+        '401': { description: Not signed in, content: { application/json: { schema: { $ref: '#/components/schemas/Error' } } } }
+        '403': { description: Not allowed, or company suspended, content: { application/json: { schema: { $ref: '#/components/schemas/Error' } } } }
+  /api/charges:
+    get:
+      tags: [charge]
+      summary: "GET /api/charges"
+      description: "Access: ADD_CHARGES."
+      parameters:
+        - $ref: '#/components/parameters/OrganizationId'
+      responses:
+        '200': { description: OK }
+        '401': { description: Not signed in, content: { application/json: { schema: { $ref: '#/components/schemas/Error' } } } }
+        '403': { description: Not allowed, or company suspended, content: { application/json: { schema: { $ref: '#/components/schemas/Error' } } } }
+  /api/reservations/{id}/charges:
+    post:
+      tags: [charge]
+      summary: "POST /api/reservations/{id}/charges"
+      description: "Access: ADD_CHARGES."
+      parameters:
+        - $ref: '#/components/parameters/OrganizationId'
+      responses:
+        '200': { description: OK }
+        '401': { description: Not signed in, content: { application/json: { schema: { $ref: '#/components/schemas/Error' } } } }
+        '403': { description: Not allowed, or company suspended, content: { application/json: { schema: { $ref: '#/components/schemas/Error' } } } }
+  /api/charges/{id}/void:
+    post:
+      tags: [charge]
+      summary: "POST /api/charges/{id}/void"
+      description: "Access: VOID_CHARGES."
+      parameters:
+        - $ref: '#/components/parameters/OrganizationId'
+      responses:
+        '200': { description: OK }
+        '401': { description: Not signed in, content: { application/json: { schema: { $ref: '#/components/schemas/Error' } } } }
+        '403': { description: Not allowed, or company suspended, content: { application/json: { schema: { $ref: '#/components/schemas/Error' } } } }
+  /api/health:
+    get:
+      tags: [common]
+      summary: "GET /api/health"
+      description: "Access: public."
+      security: []
+      responses:
+        '200': { description: OK }
+        '401': { description: Not signed in, content: { application/json: { schema: { $ref: '#/components/schemas/Error' } } } }
+        '403': { description: Not allowed, or company suspended, content: { application/json: { schema: { $ref: '#/components/schemas/Error' } } } }
+  /api/guests:
+    get:
+      tags: [guest]
+      summary: "GET /api/guests"
+      description: "Access: VIEW_GUESTS."
+      parameters:
+        - $ref: '#/components/parameters/OrganizationId'
+      responses:
+        '200': { description: OK }
+        '401': { description: Not signed in, content: { application/json: { schema: { $ref: '#/components/schemas/Error' } } } }
+        '403': { description: Not allowed, or company suspended, content: { application/json: { schema: { $ref: '#/components/schemas/Error' } } } }
+    post:
+      tags: [guest]
+      summary: "POST /api/guests"
+      description: "Access: MANAGE_GUESTS."
+      parameters:
+        - $ref: '#/components/parameters/OrganizationId'
+      responses:
+        '200': { description: OK }
+        '401': { description: Not signed in, content: { application/json: { schema: { $ref: '#/components/schemas/Error' } } } }
+        '403': { description: Not allowed, or company suspended, content: { application/json: { schema: { $ref: '#/components/schemas/Error' } } } }
+  /api/guests/{id}:
+    get:
+      tags: [guest]
+      summary: "GET /api/guests/{id}"
+      description: "Access: VIEW_GUESTS."
+      parameters:
+        - $ref: '#/components/parameters/OrganizationId'
+      responses:
+        '200': { description: OK }
+        '401': { description: Not signed in, content: { application/json: { schema: { $ref: '#/components/schemas/Error' } } } }
+        '403': { description: Not allowed, or company suspended, content: { application/json: { schema: { $ref: '#/components/schemas/Error' } } } }
+    put:
+      tags: [guest]
+      summary: "PUT /api/guests/{id}"
+      description: "Access: MANAGE_GUESTS."
+      parameters:
+        - $ref: '#/components/parameters/OrganizationId'
+      responses:
+        '200': { description: OK }
+        '401': { description: Not signed in, content: { application/json: { schema: { $ref: '#/components/schemas/Error' } } } }
+        '403': { description: Not allowed, or company suspended, content: { application/json: { schema: { $ref: '#/components/schemas/Error' } } } }
+  /api/reservations/{id}/payments:
+    get:
+      tags: [payment]
+      summary: "GET /api/reservations/{id}/payments"
+      description: "Access: VIEW_PAYMENTS."
+      parameters:
+        - $ref: '#/components/parameters/OrganizationId'
+      responses:
+        '200': { description: OK }
+        '401': { description: Not signed in, content: { application/json: { schema: { $ref: '#/components/schemas/Error' } } } }
+        '403': { description: Not allowed, or company suspended, content: { application/json: { schema: { $ref: '#/components/schemas/Error' } } } }
+    post:
+      tags: [payment]
+      summary: "POST /api/reservations/{id}/payments"
+      description: "Access: RECORD_PAYMENTS."
+      parameters:
+        - $ref: '#/components/parameters/OrganizationId'
+      responses:
+        '200': { description: OK }
+        '401': { description: Not signed in, content: { application/json: { schema: { $ref: '#/components/schemas/Error' } } } }
+        '403': { description: Not allowed, or company suspended, content: { application/json: { schema: { $ref: '#/components/schemas/Error' } } } }
+  /api/payments:
+    get:
+      tags: [payment]
+      summary: "GET /api/payments"
+      description: "Access: VIEW_PAYMENTS."
+      parameters:
+        - $ref: '#/components/parameters/OrganizationId'
+      responses:
+        '200': { description: OK }
+        '401': { description: Not signed in, content: { application/json: { schema: { $ref: '#/components/schemas/Error' } } } }
+        '403': { description: Not allowed, or company suspended, content: { application/json: { schema: { $ref: '#/components/schemas/Error' } } } }
+  /api/payments/{id}/reverse:
+    post:
+      tags: [payment]
+      summary: "POST /api/payments/{id}/reverse"
+      description: "Access: REVERSE_PAYMENTS."
+      parameters:
+        - $ref: '#/components/parameters/OrganizationId'
+      responses:
+        '200': { description: OK }
+        '401': { description: Not signed in, content: { application/json: { schema: { $ref: '#/components/schemas/Error' } } } }
+        '403': { description: Not allowed, or company suspended, content: { application/json: { schema: { $ref: '#/components/schemas/Error' } } } }
+  /api/payments/{id}/refund:
+    post:
+      tags: [payment]
+      summary: "POST /api/payments/{id}/refund"
+      description: "Access: REVERSE_PAYMENTS."
+      parameters:
+        - $ref: '#/components/parameters/OrganizationId'
+      responses:
+        '200': { description: OK }
+        '401': { description: Not signed in, content: { application/json: { schema: { $ref: '#/components/schemas/Error' } } } }
+        '403': { description: Not allowed, or company suspended, content: { application/json: { schema: { $ref: '#/components/schemas/Error' } } } }
+  /api/reservations/{id}/payment-links:
+    post:
+      tags: [payment]
+      summary: "POST /api/reservations/{id}/payment-links"
+      description: "Access: RECORD_PAYMENTS."
+      parameters:
+        - $ref: '#/components/parameters/OrganizationId'
+      responses:
+        '200': { description: OK }
+        '401': { description: Not signed in, content: { application/json: { schema: { $ref: '#/components/schemas/Error' } } } }
+        '403': { description: Not allowed, or company suspended, content: { application/json: { schema: { $ref: '#/components/schemas/Error' } } } }
+  /api/payment-links/{id}:
+    get:
+      tags: [payment]
+      summary: "GET /api/payment-links/{id}"
+      description: "Access: VIEW_PAYMENTS."
+      parameters:
+        - $ref: '#/components/parameters/OrganizationId'
+      responses:
+        '200': { description: OK }
+        '401': { description: Not signed in, content: { application/json: { schema: { $ref: '#/components/schemas/Error' } } } }
+        '403': { description: Not allowed, or company suspended, content: { application/json: { schema: { $ref: '#/components/schemas/Error' } } } }
+  /api/payment-links/{id}/check:
+    post:
+      tags: [payment]
+      summary: "POST /api/payment-links/{id}/check"
+      description: "Access: RECORD_PAYMENTS."
+      parameters:
+        - $ref: '#/components/parameters/OrganizationId'
+      responses:
+        '200': { description: OK }
+        '401': { description: Not signed in, content: { application/json: { schema: { $ref: '#/components/schemas/Error' } } } }
+        '403': { description: Not allowed, or company suspended, content: { application/json: { schema: { $ref: '#/components/schemas/Error' } } } }
+  /api/payment-links/{id}/cancel:
+    post:
+      tags: [payment]
+      summary: "POST /api/payment-links/{id}/cancel"
+      description: "Access: RECORD_PAYMENTS."
+      parameters:
+        - $ref: '#/components/parameters/OrganizationId'
+      responses:
+        '200': { description: OK }
+        '401': { description: Not signed in, content: { application/json: { schema: { $ref: '#/components/schemas/Error' } } } }
+        '403': { description: Not allowed, or company suspended, content: { application/json: { schema: { $ref: '#/components/schemas/Error' } } } }
+  /api/payment-gateways:
+    get:
+      tags: [payment]
+      summary: "GET /api/payment-gateways"
+      description: "Access: VIEW_PAYMENTS."
+      parameters:
+        - $ref: '#/components/parameters/OrganizationId'
+      responses:
+        '200': { description: OK }
+        '401': { description: Not signed in, content: { application/json: { schema: { $ref: '#/components/schemas/Error' } } } }
+        '403': { description: Not allowed, or company suspended, content: { application/json: { schema: { $ref: '#/components/schemas/Error' } } } }
+  /api/payment-gateways/{provider}:
+    put:
+      tags: [payment]
+      summary: "PUT /api/payment-gateways/{provider}"
+      description: "Access: MANAGE_SETTINGS."
+      parameters:
+        - $ref: '#/components/parameters/OrganizationId'
+      responses:
+        '200': { description: OK }
+        '401': { description: Not signed in, content: { application/json: { schema: { $ref: '#/components/schemas/Error' } } } }
+        '403': { description: Not allowed, or company suspended, content: { application/json: { schema: { $ref: '#/components/schemas/Error' } } } }
+  /api/dashboard:
+    get:
+      tags: [report]
+      summary: "GET /api/dashboard"
+      description: "Access: VIEW_OPERATIONS."
+      parameters:
+        - $ref: '#/components/parameters/OrganizationId'
+      responses:
+        '200': { description: OK }
+        '401': { description: Not signed in, content: { application/json: { schema: { $ref: '#/components/schemas/Error' } } } }
+        '403': { description: Not allowed, or company suspended, content: { application/json: { schema: { $ref: '#/components/schemas/Error' } } } }
+  /api/reports/financial:
+    get:
+      tags: [report]
+      summary: "GET /api/reports/financial"
+      description: "Access: VIEW_REPORTS."
+      parameters:
+        - $ref: '#/components/parameters/OrganizationId'
+      responses:
+        '200': { description: OK }
+        '401': { description: Not signed in, content: { application/json: { schema: { $ref: '#/components/schemas/Error' } } } }
+        '403': { description: Not allowed, or company suspended, content: { application/json: { schema: { $ref: '#/components/schemas/Error' } } } }
+  /api/reports/completed-stays:
+    get:
+      tags: [report]
+      summary: "GET /api/reports/completed-stays"
+      description: "Access: VIEW_REPORTS."
+      parameters:
+        - $ref: '#/components/parameters/OrganizationId'
+      responses:
+        '200': { description: OK }
+        '401': { description: Not signed in, content: { application/json: { schema: { $ref: '#/components/schemas/Error' } } } }
+        '403': { description: Not allowed, or company suspended, content: { application/json: { schema: { $ref: '#/components/schemas/Error' } } } }
+  /api/reports/balances:
+    get:
+      tags: [report]
+      summary: "GET /api/reports/balances"
+      description: "Access: VIEW_REPORTS."
+      parameters:
+        - $ref: '#/components/parameters/OrganizationId'
+      responses:
+        '200': { description: OK }
+        '401': { description: Not signed in, content: { application/json: { schema: { $ref: '#/components/schemas/Error' } } } }
+        '403': { description: Not allowed, or company suspended, content: { application/json: { schema: { $ref: '#/components/schemas/Error' } } } }
+  /api/availability:
+    get:
+      tags: [reservation]
+      summary: "GET /api/availability"
+      description: "Access: VIEW_OPERATIONS."
+      parameters:
+        - $ref: '#/components/parameters/OrganizationId'
+      responses:
+        '200': { description: OK }
+        '401': { description: Not signed in, content: { application/json: { schema: { $ref: '#/components/schemas/Error' } } } }
+        '403': { description: Not allowed, or company suspended, content: { application/json: { schema: { $ref: '#/components/schemas/Error' } } } }
+  /api/availability/overview:
+    get:
+      tags: [reservation]
+      summary: "GET /api/availability/overview"
+      description: "Access: VIEW_OPERATIONS."
+      parameters:
+        - $ref: '#/components/parameters/OrganizationId'
+      responses:
+        '200': { description: OK }
+        '401': { description: Not signed in, content: { application/json: { schema: { $ref: '#/components/schemas/Error' } } } }
+        '403': { description: Not allowed, or company suspended, content: { application/json: { schema: { $ref: '#/components/schemas/Error' } } } }
+  /api/portal/hotel:
+    get:
+      tags: [reservation]
+      summary: "GET /api/portal/hotel"
+      description: "Access: BOOK_ONLINE."
+      parameters:
+        - $ref: '#/components/parameters/OrganizationId'
+      responses:
+        '200': { description: OK }
+        '401': { description: Not signed in, content: { application/json: { schema: { $ref: '#/components/schemas/Error' } } } }
+        '403': { description: Not allowed, or company suspended, content: { application/json: { schema: { $ref: '#/components/schemas/Error' } } } }
+  /api/portal/offers:
+    get:
+      tags: [reservation]
+      summary: "GET /api/portal/offers"
+      description: "Access: BOOK_ONLINE."
+      parameters:
+        - $ref: '#/components/parameters/OrganizationId'
+      responses:
+        '200': { description: OK }
+        '401': { description: Not signed in, content: { application/json: { schema: { $ref: '#/components/schemas/Error' } } } }
+        '403': { description: Not allowed, or company suspended, content: { application/json: { schema: { $ref: '#/components/schemas/Error' } } } }
+  /api/portal/reservations:
+    post:
+      tags: [reservation]
+      summary: "POST /api/portal/reservations"
+      description: "Access: BOOK_ONLINE."
+      parameters:
+        - $ref: '#/components/parameters/OrganizationId'
+      responses:
+        '200': { description: OK }
+        '401': { description: Not signed in, content: { application/json: { schema: { $ref: '#/components/schemas/Error' } } } }
+        '403': { description: Not allowed, or company suspended, content: { application/json: { schema: { $ref: '#/components/schemas/Error' } } } }
+    get:
+      tags: [reservation]
+      summary: "GET /api/portal/reservations"
+      description: "Access: BOOK_ONLINE."
+      parameters:
+        - $ref: '#/components/parameters/OrganizationId'
+      responses:
+        '200': { description: OK }
+        '401': { description: Not signed in, content: { application/json: { schema: { $ref: '#/components/schemas/Error' } } } }
+        '403': { description: Not allowed, or company suspended, content: { application/json: { schema: { $ref: '#/components/schemas/Error' } } } }
+  /api/portal/reservations/{id}/cancel:
+    post:
+      tags: [reservation]
+      summary: "POST /api/portal/reservations/{id}/cancel"
+      description: "Access: BOOK_ONLINE."
+      parameters:
+        - $ref: '#/components/parameters/OrganizationId'
+      responses:
+        '200': { description: OK }
+        '401': { description: Not signed in, content: { application/json: { schema: { $ref: '#/components/schemas/Error' } } } }
+        '403': { description: Not allowed, or company suspended, content: { application/json: { schema: { $ref: '#/components/schemas/Error' } } } }
+  /api/reservations:
+    get:
+      tags: [reservation]
+      summary: "GET /api/reservations"
+      description: "Access: VIEW_GUESTS."
+      parameters:
+        - $ref: '#/components/parameters/OrganizationId'
+      responses:
+        '200': { description: OK }
+        '401': { description: Not signed in, content: { application/json: { schema: { $ref: '#/components/schemas/Error' } } } }
+        '403': { description: Not allowed, or company suspended, content: { application/json: { schema: { $ref: '#/components/schemas/Error' } } } }
+    post:
+      tags: [reservation]
+      summary: "POST /api/reservations"
+      description: "Access: MANAGE_RESERVATIONS."
+      parameters:
+        - $ref: '#/components/parameters/OrganizationId'
+      responses:
+        '200': { description: OK }
+        '401': { description: Not signed in, content: { application/json: { schema: { $ref: '#/components/schemas/Error' } } } }
+        '403': { description: Not allowed, or company suspended, content: { application/json: { schema: { $ref: '#/components/schemas/Error' } } } }
+  /api/reservations/{id}:
+    get:
+      tags: [reservation]
+      summary: "GET /api/reservations/{id}"
+      description: "Access: VIEW_GUESTS."
+      parameters:
+        - $ref: '#/components/parameters/OrganizationId'
+      responses:
+        '200': { description: OK }
+        '401': { description: Not signed in, content: { application/json: { schema: { $ref: '#/components/schemas/Error' } } } }
+        '403': { description: Not allowed, or company suspended, content: { application/json: { schema: { $ref: '#/components/schemas/Error' } } } }
+    put:
+      tags: [reservation]
+      summary: "PUT /api/reservations/{id}"
+      description: "Access: MANAGE_RESERVATIONS."
+      parameters:
+        - $ref: '#/components/parameters/OrganizationId'
+      responses:
+        '200': { description: OK }
+        '401': { description: Not signed in, content: { application/json: { schema: { $ref: '#/components/schemas/Error' } } } }
+        '403': { description: Not allowed, or company suspended, content: { application/json: { schema: { $ref: '#/components/schemas/Error' } } } }
+  /api/rooms/{id}/reservations:
+    get:
+      tags: [reservation]
+      summary: "GET /api/rooms/{id}/reservations"
+      description: "Access: MANAGE_ROOMS."
+      parameters:
+        - $ref: '#/components/parameters/OrganizationId'
+      responses:
+        '200': { description: OK }
+        '401': { description: Not signed in, content: { application/json: { schema: { $ref: '#/components/schemas/Error' } } } }
+        '403': { description: Not allowed, or company suspended, content: { application/json: { schema: { $ref: '#/components/schemas/Error' } } } }
+  /api/reservations/{id}/cancel:
+    post:
+      tags: [reservation]
+      summary: "POST /api/reservations/{id}/cancel"
+      description: "Access: MANAGE_RESERVATIONS."
+      parameters:
+        - $ref: '#/components/parameters/OrganizationId'
+      responses:
+        '200': { description: OK }
+        '401': { description: Not signed in, content: { application/json: { schema: { $ref: '#/components/schemas/Error' } } } }
+        '403': { description: Not allowed, or company suspended, content: { application/json: { schema: { $ref: '#/components/schemas/Error' } } } }
+  /api/reservations/{id}/approve:
+    post:
+      tags: [reservation]
+      summary: "POST /api/reservations/{id}/approve"
+      description: "Access: MANAGE_RESERVATIONS."
+      parameters:
+        - $ref: '#/components/parameters/OrganizationId'
+      responses:
+        '200': { description: OK }
+        '401': { description: Not signed in, content: { application/json: { schema: { $ref: '#/components/schemas/Error' } } } }
+        '403': { description: Not allowed, or company suspended, content: { application/json: { schema: { $ref: '#/components/schemas/Error' } } } }
+  /api/reservations/{id}/check-in:
+    post:
+      tags: [reservation]
+      summary: "POST /api/reservations/{id}/check-in"
+      description: "Access: CHECK_IN_OUT."
+      parameters:
+        - $ref: '#/components/parameters/OrganizationId'
+      responses:
+        '200': { description: OK }
+        '401': { description: Not signed in, content: { application/json: { schema: { $ref: '#/components/schemas/Error' } } } }
+        '403': { description: Not allowed, or company suspended, content: { application/json: { schema: { $ref: '#/components/schemas/Error' } } } }
+  /api/reservations/{id}/extend:
+    post:
+      tags: [reservation]
+      summary: "POST /api/reservations/{id}/extend"
+      description: "Access: MANAGE_RESERVATIONS."
+      parameters:
+        - $ref: '#/components/parameters/OrganizationId'
+      responses:
+        '200': { description: OK }
+        '401': { description: Not signed in, content: { application/json: { schema: { $ref: '#/components/schemas/Error' } } } }
+        '403': { description: Not allowed, or company suspended, content: { application/json: { schema: { $ref: '#/components/schemas/Error' } } } }
+  /api/reservations/{id}/check-out:
+    get:
+      tags: [reservation]
+      summary: "GET /api/reservations/{id}/check-out"
+      description: "Access: CHECK_IN_OUT."
+      parameters:
+        - $ref: '#/components/parameters/OrganizationId'
+      responses:
+        '200': { description: OK }
+        '401': { description: Not signed in, content: { application/json: { schema: { $ref: '#/components/schemas/Error' } } } }
+        '403': { description: Not allowed, or company suspended, content: { application/json: { schema: { $ref: '#/components/schemas/Error' } } } }
+    post:
+      tags: [reservation]
+      summary: "POST /api/reservations/{id}/check-out"
+      description: "Access: CHECK_IN_OUT."
+      parameters:
+        - $ref: '#/components/parameters/OrganizationId'
+      responses:
+        '200': { description: OK }
+        '401': { description: Not signed in, content: { application/json: { schema: { $ref: '#/components/schemas/Error' } } } }
+        '403': { description: Not allowed, or company suspended, content: { application/json: { schema: { $ref: '#/components/schemas/Error' } } } }
+  /api/rooms:
+    get:
+      tags: [room]
+      summary: "GET /api/rooms"
+      description: "Access: VIEW_OPERATIONS."
+      parameters:
+        - $ref: '#/components/parameters/OrganizationId'
+      responses:
+        '200': { description: OK }
+        '401': { description: Not signed in, content: { application/json: { schema: { $ref: '#/components/schemas/Error' } } } }
+        '403': { description: Not allowed, or company suspended, content: { application/json: { schema: { $ref: '#/components/schemas/Error' } } } }
+    post:
+      tags: [room]
+      summary: "POST /api/rooms"
+      description: "Access: MANAGE_ROOMS."
+      parameters:
+        - $ref: '#/components/parameters/OrganizationId'
+      responses:
+        '200': { description: OK }
+        '401': { description: Not signed in, content: { application/json: { schema: { $ref: '#/components/schemas/Error' } } } }
+        '403': { description: Not allowed, or company suspended, content: { application/json: { schema: { $ref: '#/components/schemas/Error' } } } }
+  /api/rooms/{id}:
+    put:
+      tags: [room]
+      summary: "PUT /api/rooms/{id}"
+      description: "Access: MANAGE_ROOMS."
+      parameters:
+        - $ref: '#/components/parameters/OrganizationId'
+      responses:
+        '200': { description: OK }
+        '401': { description: Not signed in, content: { application/json: { schema: { $ref: '#/components/schemas/Error' } } } }
+        '403': { description: Not allowed, or company suspended, content: { application/json: { schema: { $ref: '#/components/schemas/Error' } } } }
+  /api/rooms/{id}/status:
+    post:
+      tags: [room]
+      summary: "POST /api/rooms/{id}/status"
+      description: "Access: MARK_ROOM_CLEAN."
+      parameters:
+        - $ref: '#/components/parameters/OrganizationId'
+      responses:
+        '200': { description: OK }
+        '401': { description: Not signed in, content: { application/json: { schema: { $ref: '#/components/schemas/Error' } } } }
+        '403': { description: Not allowed, or company suspended, content: { application/json: { schema: { $ref: '#/components/schemas/Error' } } } }
+  /api/room-types:
+    get:
+      tags: [room]
+      summary: "GET /api/room-types"
+      description: "Access: VIEW_OPERATIONS."
+      parameters:
+        - $ref: '#/components/parameters/OrganizationId'
+      responses:
+        '200': { description: OK }
+        '401': { description: Not signed in, content: { application/json: { schema: { $ref: '#/components/schemas/Error' } } } }
+        '403': { description: Not allowed, or company suspended, content: { application/json: { schema: { $ref: '#/components/schemas/Error' } } } }
+    post:
+      tags: [room]
+      summary: "POST /api/room-types"
+      description: "Access: MANAGE_ROOMS."
+      parameters:
+        - $ref: '#/components/parameters/OrganizationId'
+      responses:
+        '200': { description: OK }
+        '401': { description: Not signed in, content: { application/json: { schema: { $ref: '#/components/schemas/Error' } } } }
+        '403': { description: Not allowed, or company suspended, content: { application/json: { schema: { $ref: '#/components/schemas/Error' } } } }
+  /api/room-types/{id}:
+    put:
+      tags: [room]
+      summary: "PUT /api/room-types/{id}"
+      description: "Access: MANAGE_ROOMS."
+      parameters:
+        - $ref: '#/components/parameters/OrganizationId'
+      responses:
+        '200': { description: OK }
+        '401': { description: Not signed in, content: { application/json: { schema: { $ref: '#/components/schemas/Error' } } } }
+        '403': { description: Not allowed, or company suspended, content: { application/json: { schema: { $ref: '#/components/schemas/Error' } } } }
+  /api/settings:
+    get:
+      tags: [settings]
+      summary: "GET /api/settings"
+      description: "Access: signed-in."
+      parameters:
+        - $ref: '#/components/parameters/OrganizationId'
+      responses:
+        '200': { description: OK }
+        '401': { description: Not signed in, content: { application/json: { schema: { $ref: '#/components/schemas/Error' } } } }
+        '403': { description: Not allowed, or company suspended, content: { application/json: { schema: { $ref: '#/components/schemas/Error' } } } }
+    put:
+      tags: [settings]
+      summary: "PUT /api/settings"
+      description: "Access: MANAGE_SETTINGS."
+      parameters:
+        - $ref: '#/components/parameters/OrganizationId'
+      responses:
+        '200': { description: OK }
+        '401': { description: Not signed in, content: { application/json: { schema: { $ref: '#/components/schemas/Error' } } } }
+        '403': { description: Not allowed, or company suspended, content: { application/json: { schema: { $ref: '#/components/schemas/Error' } } } }
+  /api/subscription:
+    get:
+      tags: [subscription]
+      summary: "GET /api/subscription"
+      description: "Access: MANAGE_SETTINGS."
+      parameters:
+        - $ref: '#/components/parameters/OrganizationId'
+      responses:
+        '200': { description: OK }
+        '401': { description: Not signed in, content: { application/json: { schema: { $ref: '#/components/schemas/Error' } } } }
+        '403': { description: Not allowed, or company suspended, content: { application/json: { schema: { $ref: '#/components/schemas/Error' } } } }
+  /api/platform/plans:
+    get:
+      tags: [subscription]
+      summary: "GET /api/platform/plans"
+      description: "Access: MANAGE_SUBSCRIPTIONS."
+      parameters:
+        - $ref: '#/components/parameters/OrganizationId'
+      responses:
+        '200': { description: OK }
+        '401': { description: Not signed in, content: { application/json: { schema: { $ref: '#/components/schemas/Error' } } } }
+        '403': { description: Not allowed, or company suspended, content: { application/json: { schema: { $ref: '#/components/schemas/Error' } } } }
+    post:
+      tags: [subscription]
+      summary: "POST /api/platform/plans"
+      description: "Access: MANAGE_SUBSCRIPTIONS."
+      parameters:
+        - $ref: '#/components/parameters/OrganizationId'
+      responses:
+        '200': { description: OK }
+        '401': { description: Not signed in, content: { application/json: { schema: { $ref: '#/components/schemas/Error' } } } }
+        '403': { description: Not allowed, or company suspended, content: { application/json: { schema: { $ref: '#/components/schemas/Error' } } } }
+  /api/platform/plans/{id}:
+    put:
+      tags: [subscription]
+      summary: "PUT /api/platform/plans/{id}"
+      description: "Access: MANAGE_SUBSCRIPTIONS."
+      parameters:
+        - $ref: '#/components/parameters/OrganizationId'
+      responses:
+        '200': { description: OK }
+        '401': { description: Not signed in, content: { application/json: { schema: { $ref: '#/components/schemas/Error' } } } }
+        '403': { description: Not allowed, or company suspended, content: { application/json: { schema: { $ref: '#/components/schemas/Error' } } } }
+  /api/platform/companies/{id}/subscription:
+    get:
+      tags: [subscription]
+      summary: "GET /api/platform/companies/{id}/subscription"
+      description: "Access: MANAGE_SUBSCRIPTIONS."
+      parameters:
+        - $ref: '#/components/parameters/OrganizationId'
+      responses:
+        '200': { description: OK }
+        '401': { description: Not signed in, content: { application/json: { schema: { $ref: '#/components/schemas/Error' } } } }
+        '403': { description: Not allowed, or company suspended, content: { application/json: { schema: { $ref: '#/components/schemas/Error' } } } }
+    put:
+      tags: [subscription]
+      summary: "PUT /api/platform/companies/{id}/subscription"
+      description: "Access: MANAGE_SUBSCRIPTIONS."
+      parameters:
+        - $ref: '#/components/parameters/OrganizationId'
+      responses:
+        '200': { description: OK }
+        '401': { description: Not signed in, content: { application/json: { schema: { $ref: '#/components/schemas/Error' } } } }
+        '403': { description: Not allowed, or company suspended, content: { application/json: { schema: { $ref: '#/components/schemas/Error' } } } }
+  /api/platform/companies/{id}/payments:
+    post:
+      tags: [subscription]
+      summary: "POST /api/platform/companies/{id}/payments"
+      description: "Access: MANAGE_SUBSCRIPTIONS."
+      parameters:
+        - $ref: '#/components/parameters/OrganizationId'
+      responses:
+        '200': { description: OK }
+        '401': { description: Not signed in, content: { application/json: { schema: { $ref: '#/components/schemas/Error' } } } }
+        '403': { description: Not allowed, or company suspended, content: { application/json: { schema: { $ref: '#/components/schemas/Error' } } } }
+  /api/platform/companies/{id}/payments/{paymentId}/reverse:
+    post:
+      tags: [subscription]
+      summary: "POST /api/platform/companies/{id}/payments/{paymentId}/reverse"
+      description: "Access: MANAGE_SUBSCRIPTIONS."
+      parameters:
+        - $ref: '#/components/parameters/OrganizationId'
+      responses:
+        '200': { description: OK }
+        '401': { description: Not signed in, content: { application/json: { schema: { $ref: '#/components/schemas/Error' } } } }
+        '403': { description: Not allowed, or company suspended, content: { application/json: { schema: { $ref: '#/components/schemas/Error' } } } }
+  /api/platform/companies/{id}/suspend:
+    post:
+      tags: [subscription]
+      summary: "POST /api/platform/companies/{id}/suspend"
+      description: "Access: MANAGE_SUBSCRIPTIONS."
+      parameters:
+        - $ref: '#/components/parameters/OrganizationId'
+      responses:
+        '200': { description: OK }
+        '401': { description: Not signed in, content: { application/json: { schema: { $ref: '#/components/schemas/Error' } } } }
+        '403': { description: Not allowed, or company suspended, content: { application/json: { schema: { $ref: '#/components/schemas/Error' } } } }
+  /api/platform/companies/{id}/resume:
+    post:
+      tags: [subscription]
+      summary: "POST /api/platform/companies/{id}/resume"
+      description: "Access: MANAGE_SUBSCRIPTIONS."
+      parameters:
+        - $ref: '#/components/parameters/OrganizationId'
+      responses:
+        '200': { description: OK }
+        '401': { description: Not signed in, content: { application/json: { schema: { $ref: '#/components/schemas/Error' } } } }
+        '403': { description: Not allowed, or company suspended, content: { application/json: { schema: { $ref: '#/components/schemas/Error' } } } }
+  /api/companies/registration:
+    get:
+      tags: [tenant]
+      summary: "GET /api/companies/registration"
+      description: "Access: public."
+      security: []
+      responses:
+        '200': { description: OK }
+        '401': { description: Not signed in, content: { application/json: { schema: { $ref: '#/components/schemas/Error' } } } }
+        '403': { description: Not allowed, or company suspended, content: { application/json: { schema: { $ref: '#/components/schemas/Error' } } } }
+  /api/companies/register:
+    post:
+      tags: [tenant]
+      summary: "POST /api/companies/register"
+      description: "Access: public."
+      security: []
+      responses:
+        '200': { description: OK }
+        '401': { description: Not signed in, content: { application/json: { schema: { $ref: '#/components/schemas/Error' } } } }
+        '403': { description: Not allowed, or company suspended, content: { application/json: { schema: { $ref: '#/components/schemas/Error' } } } }
+  /api/platform/companies:
+    get:
+      tags: [tenant]
+      summary: "GET /api/platform/companies"
+      description: "Access: MANAGE_COMPANIES."
+      parameters:
+        - $ref: '#/components/parameters/OrganizationId'
+      responses:
+        '200': { description: OK }
+        '401': { description: Not signed in, content: { application/json: { schema: { $ref: '#/components/schemas/Error' } } } }
+        '403': { description: Not allowed, or company suspended, content: { application/json: { schema: { $ref: '#/components/schemas/Error' } } } }
+    post:
+      tags: [tenant]
+      summary: "POST /api/platform/companies"
+      description: "Access: MANAGE_COMPANIES."
+      parameters:
+        - $ref: '#/components/parameters/OrganizationId'
+      responses:
+        '200': { description: OK }
+        '401': { description: Not signed in, content: { application/json: { schema: { $ref: '#/components/schemas/Error' } } } }
+        '403': { description: Not allowed, or company suspended, content: { application/json: { schema: { $ref: '#/components/schemas/Error' } } } }
+  /api/platform/companies/{id}:
+    patch:
+      tags: [tenant]
+      summary: "PATCH /api/platform/companies/{id}"
+      description: "Access: MANAGE_COMPANIES."
+      parameters:
+        - $ref: '#/components/parameters/OrganizationId'
+      responses:
+        '200': { description: OK }
+        '401': { description: Not signed in, content: { application/json: { schema: { $ref: '#/components/schemas/Error' } } } }
+        '403': { description: Not allowed, or company suspended, content: { application/json: { schema: { $ref: '#/components/schemas/Error' } } } }
+  /api/users:
+    get:
+      tags: [user]
+      summary: "GET /api/users"
+      description: "Access: MANAGE_USERS."
+      parameters:
+        - $ref: '#/components/parameters/OrganizationId'
+      responses:
+        '200': { description: OK }
+        '401': { description: Not signed in, content: { application/json: { schema: { $ref: '#/components/schemas/Error' } } } }
+        '403': { description: Not allowed, or company suspended, content: { application/json: { schema: { $ref: '#/components/schemas/Error' } } } }
+    post:
+      tags: [user]
+      summary: "POST /api/users"
+      description: "Access: MANAGE_USERS."
+      parameters:
+        - $ref: '#/components/parameters/OrganizationId'
+      responses:
+        '200': { description: OK }
+        '401': { description: Not signed in, content: { application/json: { schema: { $ref: '#/components/schemas/Error' } } } }
+        '403': { description: Not allowed, or company suspended, content: { application/json: { schema: { $ref: '#/components/schemas/Error' } } } }
+  /api/users/{id}:
+    put:
+      tags: [user]
+      summary: "PUT /api/users/{id}"
+      description: "Access: MANAGE_USERS."
+      parameters:
+        - $ref: '#/components/parameters/OrganizationId'
+      responses:
+        '200': { description: OK }
+        '401': { description: Not signed in, content: { application/json: { schema: { $ref: '#/components/schemas/Error' } } } }
+        '403': { description: Not allowed, or company suspended, content: { application/json: { schema: { $ref: '#/components/schemas/Error' } } } }
+  /api/users/{id}/password:
+    post:
+      tags: [user]
+      summary: "POST /api/users/{id}/password"
+      description: "Access: MANAGE_USERS."
+      parameters:
+        - $ref: '#/components/parameters/OrganizationId'
+      responses:
+        '200': { description: OK }
+        '401': { description: Not signed in, content: { application/json: { schema: { $ref: '#/components/schemas/Error' } } } }
+        '403': { description: Not allowed, or company suspended, content: { application/json: { schema: { $ref: '#/components/schemas/Error' } } } }
+  /api/catalog:
+    get:
+      tags: [catalog]
+      summary: "GET /api/catalog"
+      description: "Access: ADD_CHARGES. Staff catalog; includeInactive=true lists switched-off items too."
+      parameters:
+        - $ref: '#/components/parameters/OrganizationId'
+      responses:
+        '200': { description: OK }
+        '401': { description: Not signed in, content: { application/json: { schema: { $ref: '#/components/schemas/Error' } } } }
+        '403': { description: Not allowed, or company suspended, content: { application/json: { schema: { $ref: '#/components/schemas/Error' } } } }
+    post:
+      tags: [catalog]
+      summary: "POST /api/catalog"
+      description: "Access: MANAGE_CATALOG. Creates a catalog item (menu, laundry, spa ...)."
+      parameters:
+        - $ref: '#/components/parameters/OrganizationId'
+      responses:
+        '200': { description: OK }
+        '401': { description: Not signed in, content: { application/json: { schema: { $ref: '#/components/schemas/Error' } } } }
+        '403': { description: Not allowed, or company suspended, content: { application/json: { schema: { $ref: '#/components/schemas/Error' } } } }
+  /api/catalog/{id}:
+    put:
+      tags: [catalog]
+      summary: "PUT /api/catalog/{id}"
+      description: "Access: MANAGE_CATALOG. Updates a catalog item (send version)."
+      parameters:
+        - $ref: '#/components/parameters/OrganizationId'
+      responses:
+        '200': { description: OK }
+        '401': { description: Not signed in, content: { application/json: { schema: { $ref: '#/components/schemas/Error' } } } }
+        '403': { description: Not allowed, or company suspended, content: { application/json: { schema: { $ref: '#/components/schemas/Error' } } } }
+  /api/catalog/{id}/image:
+    put:
+      tags: [media]
+      summary: "PUT /api/catalog/{id}/image"
+      description: "Access: MANAGE_CATALOG. Sets the item photo (multipart file; JPEG, PNG or WebP, max 5 MB; replaces)."
+      parameters:
+        - $ref: '#/components/parameters/OrganizationId'
+      responses:
+        '200': { description: OK }
+        '401': { description: Not signed in, content: { application/json: { schema: { $ref: '#/components/schemas/Error' } } } }
+        '403': { description: Not allowed, or company suspended, content: { application/json: { schema: { $ref: '#/components/schemas/Error' } } } }
+    delete:
+      tags: [media]
+      summary: "DELETE /api/catalog/{id}/image"
+      description: "Access: MANAGE_CATALOG. Removes the item photo."
+      parameters:
+        - $ref: '#/components/parameters/OrganizationId'
+      responses:
+        '200': { description: OK }
+        '401': { description: Not signed in, content: { application/json: { schema: { $ref: '#/components/schemas/Error' } } } }
+        '403': { description: Not allowed, or company suspended, content: { application/json: { schema: { $ref: '#/components/schemas/Error' } } } }
+  /api/room-types/{id}/images:
+    post:
+      tags: [media]
+      summary: "POST /api/room-types/{id}/images"
+      description: "Access: MANAGE_ROOMS. Adds a photo (multipart file); up to 4, else 409 IMAGE_LIMIT."
+      parameters:
+        - $ref: '#/components/parameters/OrganizationId'
+      responses:
+        '200': { description: OK }
+        '401': { description: Not signed in, content: { application/json: { schema: { $ref: '#/components/schemas/Error' } } } }
+        '403': { description: Not allowed, or company suspended, content: { application/json: { schema: { $ref: '#/components/schemas/Error' } } } }
+  /api/room-types/{id}/images/order:
+    put:
+      tags: [media]
+      summary: "PUT /api/room-types/{id}/images/order"
+      description: "Access: MANAGE_ROOMS. Reorders the photos; the first is the cover."
+      parameters:
+        - $ref: '#/components/parameters/OrganizationId'
+      responses:
+        '200': { description: OK }
+        '401': { description: Not signed in, content: { application/json: { schema: { $ref: '#/components/schemas/Error' } } } }
+        '403': { description: Not allowed, or company suspended, content: { application/json: { schema: { $ref: '#/components/schemas/Error' } } } }
+  /api/room-types/{id}/images/{imageId}:
+    delete:
+      tags: [media]
+      summary: "DELETE /api/room-types/{id}/images/{imageId}"
+      description: "Access: MANAGE_ROOMS. Removes one photo."
+      parameters:
+        - $ref: '#/components/parameters/OrganizationId'
+      responses:
+        '200': { description: OK }
+        '401': { description: Not signed in, content: { application/json: { schema: { $ref: '#/components/schemas/Error' } } } }
+        '403': { description: Not allowed, or company suspended, content: { application/json: { schema: { $ref: '#/components/schemas/Error' } } } }
+  /api/settings/cover-image:
+    put:
+      tags: [media]
+      summary: "PUT /api/settings/cover-image"
+      description: "Access: MANAGE_SETTINGS. Sets the hotel cover photo (multipart file)."
+      parameters:
+        - $ref: '#/components/parameters/OrganizationId'
+      responses:
+        '200': { description: OK }
+        '401': { description: Not signed in, content: { application/json: { schema: { $ref: '#/components/schemas/Error' } } } }
+        '403': { description: Not allowed, or company suspended, content: { application/json: { schema: { $ref: '#/components/schemas/Error' } } } }
+    delete:
+      tags: [media]
+      summary: "DELETE /api/settings/cover-image"
+      description: "Access: MANAGE_SETTINGS. Removes the hotel cover photo."
+      parameters:
+        - $ref: '#/components/parameters/OrganizationId'
+      responses:
+        '200': { description: OK }
+        '401': { description: Not signed in, content: { application/json: { schema: { $ref: '#/components/schemas/Error' } } } }
+        '403': { description: Not allowed, or company suspended, content: { application/json: { schema: { $ref: '#/components/schemas/Error' } } } }
+  /api/settings/logo:
+    put:
+      tags: [media]
+      summary: "PUT /api/settings/logo"
+      description: "Access: MANAGE_SETTINGS. Sets the hotel logo (multipart file, square PNG/JPG/WebP)."
+      parameters:
+        - $ref: '#/components/parameters/OrganizationId'
+      responses:
+        '200': { description: OK }
+        '401': { description: Not signed in, content: { application/json: { schema: { $ref: '#/components/schemas/Error' } } } }
+        '403': { description: Not allowed, or company suspended, content: { application/json: { schema: { $ref: '#/components/schemas/Error' } } } }
+    delete:
+      tags: [media]
+      summary: "DELETE /api/settings/logo"
+      description: "Access: MANAGE_SETTINGS. Removes the hotel logo."
+      parameters:
+        - $ref: '#/components/parameters/OrganizationId'
+      responses:
+        '200': { description: OK }
+        '401': { description: Not signed in, content: { application/json: { schema: { $ref: '#/components/schemas/Error' } } } }
+        '403': { description: Not allowed, or company suspended, content: { application/json: { schema: { $ref: '#/components/schemas/Error' } } } }
+  /api/settings/branding:
+    put:
+      tags: [settings]
+      summary: "PUT /api/settings/branding"
+      description: "Access: MANAGE_SETTINGS. Sets accent colour, theme and navigation layout together (see schema Branding)."
+      parameters:
+        - $ref: '#/components/parameters/OrganizationId'
+      responses:
+        '200': { description: OK }
+        '401': { description: Not signed in, content: { application/json: { schema: { $ref: '#/components/schemas/Error' } } } }
+        '403': { description: Not allowed, or company suspended, content: { application/json: { schema: { $ref: '#/components/schemas/Error' } } } }
+  /api/portal/catalog:
+    get:
+      tags: [portal]
+      summary: "GET /api/portal/catalog"
+      description: "Access: BOOK_ONLINE. The hotel catalog as a guest sees it (active items, bilingual, with photos)."
+      parameters:
+        - $ref: '#/components/parameters/OrganizationId'
+      responses:
+        '200': { description: OK }
+        '401': { description: Not signed in, content: { application/json: { schema: { $ref: '#/components/schemas/Error' } } } }
+        '403': { description: Not allowed, or company suspended, content: { application/json: { schema: { $ref: '#/components/schemas/Error' } } } }
+  /api/portal/reservations/{id}:
+    get:
+      tags: [portal]
+      summary: "GET /api/portal/reservations/{id}"
+      description: "Access: BOOK_ONLINE. A guest's own booking with its bill (bilingual lines)."
+      parameters:
+        - $ref: '#/components/parameters/OrganizationId'
+      responses:
+        '200': { description: OK }
+        '401': { description: Not signed in, content: { application/json: { schema: { $ref: '#/components/schemas/Error' } } } }
+        '403': { description: Not allowed, or company suspended, content: { application/json: { schema: { $ref: '#/components/schemas/Error' } } } }
+  /api/media/{organizationId}/{name}:
+    get:
+      tags: [media]
+      summary: "GET /api/media/{organizationId}/{name}"
+      description: "Access: public. A photo; served only if that company has the file."
+      security: []
+      responses:
+        '200': { description: OK }
+        '403': { description: Not allowed, or company suspended, content: { application/json: { schema: { $ref: '#/components/schemas/Error' } } } }
+  /api/public/hotels:
+    get:
+      tags: [public]
+      summary: "GET /api/public/hotels"
+      description: "Access: public. Hotels guests may sign up with (q filters by name or code); includes logoUrl, accentColor, themeKey, navLayout."
+      security: []
+      responses:
+        '200': { description: OK }
+        '403': { description: Not allowed, or company suspended, content: { application/json: { schema: { $ref: '#/components/schemas/Error' } } } }
+  /api/public/hotels/{code}:
+    get:
+      tags: [public]
+      summary: "GET /api/public/hotels/{code}"
+      description: "Access: public. A hotel's public page: names, cover, branding, room types with photos and starting price. 404 if switched off or suspended."
+      security: []
+      responses:
+        '200': { description: OK }
+        '403': { description: Not allowed, or company suspended, content: { application/json: { schema: { $ref: '#/components/schemas/Error' } } } }
+  /api/public/hotels/{code}/offers:
+    get:
+      tags: [public]
+      summary: "GET /api/public/hotels/{code}/offers"
+      description: "Access: public. What is free for checkIn and checkOut (query), as a signed-in guest would see."
+      security: []
+      responses:
+        '200': { description: OK }
+        '403': { description: Not allowed, or company suspended, content: { application/json: { schema: { $ref: '#/components/schemas/Error' } } } }
